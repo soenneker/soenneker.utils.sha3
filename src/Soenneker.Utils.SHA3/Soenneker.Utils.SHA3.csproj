@@ -49,6 +49,6 @@
         <PackageReference Include="Soenneker.Utils.Directory" Version="11.0.987" />
     </ItemGroup>
     <ItemGroup>
-        <PackageReference Include="Soenneker.Extensions.ValueTask" Version="11.0.137" />
+        <PackageReference Include="Soenneker.Extensions.ValueTask" Version="11.0.138" />
     </ItemGroup>
 </Project>
