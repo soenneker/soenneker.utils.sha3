@@ -36,8 +36,29 @@ public sealed class Sha3Util : ISha3Util
 
     public string HashString(string input, bool log = true)
     {
-        byte[] hash = HashStringBytes(input, log);
-        return hash.ToHex();
+        if (!SHA3_256.IsSupported)
+            return ComputeHashBouncyBytes(input, new Sha3Digest(256), log).ToHex();
+
+        if (log && _logger.IsEnabled(LogLevel.Debug))
+            _logger.LogDebug("SHA3 hardware hashing is supported, so using System.Security.Cryptography...");
+
+        ArgumentNullException.ThrowIfNull(input);
+        int capacity = input.Length <= 341 ? input.Length * 3 : Encoding.UTF8.GetByteCount(input);
+        byte[]? rented = null;
+        Span<byte> utf8 = capacity <= 1024 ? stackalloc byte[capacity] : (rented = ArrayPool<byte>.Shared.Rent(capacity)).AsSpan(0, capacity);
+        try
+        {
+            int written = Encoding.UTF8.GetBytes(input, utf8);
+            Span<byte> hash = stackalloc byte[SHA3_256.HashSizeInBytes];
+            SHA3_256.HashData(utf8[..written], hash);
+            return Convert.ToHexString(hash);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(utf8);
+            if (rented is not null)
+                ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     public async ValueTask<string> HashFile(string filePath, bool log = true, CancellationToken cancellationToken = default)
@@ -62,7 +83,6 @@ public sealed class Sha3Util : ISha3Util
             _logger.LogDebug("Found {FileCount} files to hash in directory ({DirectoryPath})", filePaths.Count, directoryPath);
 
         using IHashAggregator hashAggregator = CreateAggregator();
-        var pathLengthBuffer = new byte[sizeof(int)];
 
         foreach (string filePath in filePaths)
         {
@@ -72,20 +92,18 @@ public sealed class Sha3Util : ISha3Util
             byte[] fileHash = await HashFileBytes(filePath, log: false, cancellationToken)
                 .NoSync();
 
-            string relativePath = System.IO.Path.GetRelativePath(directoryPath, filePath)
-                                                .Replace(System.IO.Path.DirectorySeparatorChar, '/');
-
-            // Feed path bytes without allocating a new byte[] each time when possible
-            int pathByteCount = Encoding.UTF8.GetByteCount(relativePath);
-            byte[] pathBuffer = ArrayPool<byte>.Shared.Rent(pathByteCount);
+            string relativePath = System.IO.Path.GetRelativePath(directoryPath, filePath);
+            byte[] pathBuffer = ArrayPool<byte>.Shared.Rent(sizeof(int) + Encoding.UTF8.GetMaxByteCount(relativePath.Length));
 
             try
             {
-                int written = Encoding.UTF8.GetBytes(relativePath, 0, relativePath.Length, pathBuffer, 0);
-                BinaryPrimitives.WriteInt32LittleEndian(pathLengthBuffer, written);
+                int written = Encoding.UTF8.GetBytes(relativePath, 0, relativePath.Length, pathBuffer, sizeof(int));
+                Span<byte> path = pathBuffer.AsSpan(sizeof(int), written);
+                if (System.IO.Path.DirectorySeparatorChar != '/')
+                    path.Replace((byte)System.IO.Path.DirectorySeparatorChar, (byte)'/');
 
-                hashAggregator.Update(pathLengthBuffer, 0, pathLengthBuffer.Length);
-                hashAggregator.Update(pathBuffer, 0, written);
+                BinaryPrimitives.WriteInt32LittleEndian(pathBuffer, written);
+                hashAggregator.Update(pathBuffer, 0, sizeof(int) + written);
                 hashAggregator.Update(fileHash, 0, fileHash.Length);
             }
             finally
@@ -104,38 +122,6 @@ public sealed class Sha3Util : ISha3Util
             return new IncrementalHashWrapper(IncrementalHash.CreateHash(HashAlgorithmName.SHA3_256));
 
         return new DigestWrapper(new Sha3Digest(256));
-    }
-
-    private byte[] HashStringBytes(string input, bool log)
-    {
-        if (SHA3_256.IsSupported)
-            return HashStringHardwareBytes(input, log);
-
-        return ComputeHashBouncyBytes(input, new Sha3Digest(256), log);
-    }
-
-    private byte[] HashStringHardwareBytes(string input, bool log)
-    {
-        bool doLog = log && _logger.IsEnabled(LogLevel.Debug);
-        if (doLog)
-            _logger.LogDebug("SHA3 hardware hashing is supported, so using System.Security.Cryptography...");
-
-        int byteCount = Encoding.UTF8.GetByteCount(input);
-
-        // Rent exact-ish size; avoid input.ToBytes() allocation
-        byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount);
-
-        try
-        {
-            int written = Encoding.UTF8.GetBytes(input, 0, input.Length, rented, 0);
-
-            return SHA3_256.HashData(rented.AsSpan(0, written));
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(rented.AsSpan(0, byteCount));
-            ArrayPool<byte>.Shared.Return(rented);
-        }
     }
 
     private async ValueTask<byte[]> HashFileBytes(string filePath, bool log, CancellationToken cancellationToken)
@@ -195,7 +181,7 @@ public sealed class Sha3Util : ISha3Util
         {
             while (true)
             {
-                int bytesRead = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)
+                int bytesRead = await stream.ReadAsync(buffer.AsMemory(0, _fileReadBufferSize), cancellationToken)
                                             .NoSync();
                 if (bytesRead <= 0)
                     break;

@@ -53,6 +53,24 @@ public class Sha3UtilTests : HostedUnitTest
         result.Should().NotBeNullOrEmpty();
     }
 
+    [Test]
+    public async ValueTask HashDirectory_frames_normalized_utf8_paths_and_raw_hashes(CancellationToken cancellationToken)
+    {
+        var directory = System.IO.Directory.CreateTempSubdirectory();
+        try
+        {
+            var child = directory.CreateSubdirectory("nested");
+            string path = System.IO.Path.Combine(child.FullName, "caf\u00e9.txt");
+            await System.IO.File.WriteAllTextAsync(path, "abc", cancellationToken);
+            string hash = await _util.HashDirectory(directory.FullName, false, cancellationToken);
+            hash.Should().Be("4D0CD567F9E01B6413ECAAB49BD5AC70766D950F8C52A5BBCBA872F5AD867FE3");
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
     [LocalOnly]
     public async ValueTask HashDirectory_should_hash()
     {
