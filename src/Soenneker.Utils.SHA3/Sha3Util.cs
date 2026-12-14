@@ -28,6 +28,15 @@ public sealed class Sha3Util : ISha3Util
     // Bigger read buffer tends to reduce syscalls for large files
     private const int _fileReadBufferSize = 128 * 1024;
 
+    private static readonly FileStreamOptions _readOptions = new()
+    {
+        Access = FileAccess.Read,
+        Mode = FileMode.Open,
+        Share = FileShare.Read,
+        Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
+        BufferSize = 1
+    };
+
     public Sha3Util(ILogger<Sha3Util> logger, IDirectoryUtil directoryUtil)
     {
         _logger = logger;
@@ -63,8 +72,13 @@ public sealed class Sha3Util : ISha3Util
 
     public async ValueTask<string> HashFile(string filePath, bool log = true, CancellationToken cancellationToken = default)
     {
-        byte[] hash = await HashFileBytes(filePath, log, cancellationToken)
-            .NoSync();
+        if (log && _logger.IsEnabled(LogLevel.Debug))
+            _logger.LogDebug(SHA3_256.IsSupported
+                ? "SHA3 hardware hashing is supported, using that..."
+                : "SHA3 hardware hashing is NOT supported, using BouncyCastle...");
+
+        var hash = new byte[SHA3_256.HashSizeInBytes];
+        await HashFileBytes(filePath, hash, SHA3_256.IsSupported ? null : new Sha3Digest(256), cancellationToken).NoSync();
         return hash.ToHex();
     }
 
@@ -84,13 +98,15 @@ public sealed class Sha3Util : ISha3Util
 
         using IHashAggregator hashAggregator = CreateAggregator();
 
+        // The files are hashed sequentially. DoFinal resets the fallback digest for the next file.
+        Sha3Digest? digest = SHA3_256.IsSupported ? null : new Sha3Digest(256);
+        var fileHash = new byte[SHA3_256.HashSizeInBytes];
         foreach (string filePath in filePaths)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             // IMPORTANT: hash bytes directly (no hex string round trip)
-            byte[] fileHash = await HashFileBytes(filePath, log: false, cancellationToken)
-                .NoSync();
+            await HashFileBytes(filePath, fileHash, digest, cancellationToken).NoSync();
 
             string relativePath = System.IO.Path.GetRelativePath(directoryPath, filePath);
             byte[] pathBuffer = ArrayPool<byte>.Shared.Rent(sizeof(int) + Encoding.UTF8.GetMaxByteCount(relativePath.Length));
@@ -124,56 +140,14 @@ public sealed class Sha3Util : ISha3Util
         return new DigestWrapper(new Sha3Digest(256));
     }
 
-    private async ValueTask<byte[]> HashFileBytes(string filePath, bool log, CancellationToken cancellationToken)
+    private static async ValueTask HashFileBytes(string filePath, byte[] hash, Sha3Digest? digest, CancellationToken cancellationToken)
     {
+        await using var stream = new FileStream(filePath, _readOptions);
         if (SHA3_256.IsSupported)
-            return await HashFileHardwareBytes(filePath, log, cancellationToken)
-                .NoSync();
-
-        return await ComputeFileHashBouncyBytes(filePath, new Sha3Digest(256), log, cancellationToken)
-            .NoSync();
-    }
-
-    private async ValueTask<byte[]> HashFileHardwareBytes(string filePath, bool log, CancellationToken cancellationToken)
-    {
-        bool doLog = log && _logger.IsEnabled(LogLevel.Debug);
-        if (doLog)
-            _logger.LogDebug("SHA3 hardware hashing is supported, using that...");
-
-        // FileStreamOptions gives you SequentialScan on supported runtimes/OSes
-        var options = new FileStreamOptions
         {
-            Access = FileAccess.Read,
-            Mode = FileMode.Open,
-            Share = FileShare.Read,
-            Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
-            // SHA3_256.HashDataAsync performs its own buffered reads.
-            BufferSize = 1
-        };
-
-        await using var stream = new FileStream(filePath, options);
-
-        return await SHA3_256.HashDataAsync(stream, cancellationToken)
-                             .NoSync();
-    }
-
-    private async ValueTask<byte[]> ComputeFileHashBouncyBytes(string filePath, Sha3Digest digest, bool log, CancellationToken cancellationToken)
-    {
-        bool doLog = log && _logger.IsEnabled(LogLevel.Debug);
-        if (doLog)
-            _logger.LogDebug("SHA3 hardware hashing is NOT supported, using BouncyCastle...");
-
-        var options = new FileStreamOptions
-        {
-            Access = FileAccess.Read,
-            Mode = FileMode.Open,
-            Share = FileShare.Read,
-            Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
-            // The explicit pooled read buffer below is the only buffer required.
-            BufferSize = 1
-        };
-
-        await using var stream = new FileStream(filePath, options);
+            await SHA3_256.HashDataAsync(stream, hash, cancellationToken).NoSync();
+            return;
+        }
 
         byte[] buffer = ArrayPool<byte>.Shared.Rent(_fileReadBufferSize);
 
@@ -186,12 +160,10 @@ public sealed class Sha3Util : ISha3Util
                 if (bytesRead <= 0)
                     break;
 
-                digest.BlockUpdate(buffer, 0, bytesRead);
+                digest!.BlockUpdate(buffer, 0, bytesRead);
             }
 
-            var hash = new byte[digest.GetDigestSize()];
-            digest.DoFinal(hash, 0);
-            return hash;
+            digest!.DoFinal(hash, 0);
         }
         finally
         {
