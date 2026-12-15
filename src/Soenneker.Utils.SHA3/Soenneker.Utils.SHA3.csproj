@@ -45,10 +45,10 @@
 
     <ItemGroup>
         <PackageReference Include="BouncyCastle.NetCore" Version="2.2.1" />
-        <PackageReference Include="Soenneker.Extensions.Arrays.Bytes" Version="11.0.85" />
-        <PackageReference Include="Soenneker.Utils.Directory" Version="11.0.1013" />
+        <PackageReference Include="Soenneker.Extensions.Arrays.Bytes" Version="11.0.86" />
+        <PackageReference Include="Soenneker.Utils.Directory" Version="11.0.1017" />
     </ItemGroup>
     <ItemGroup>
-        <PackageReference Include="Soenneker.Extensions.ValueTask" Version="11.0.141" />
+        <PackageReference Include="Soenneker.Extensions.ValueTask" Version="11.0.142" />
     </ItemGroup>
 </Project>
