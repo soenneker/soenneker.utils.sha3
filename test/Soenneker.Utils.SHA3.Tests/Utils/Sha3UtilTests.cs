@@ -72,6 +72,8 @@ public class Sha3UtilTests : HostedUnitTest
     }
 
     [LocalOnly]
+    [Test]
+    [Skip("Manual")]
     public async ValueTask HashDirectory_should_hash()
     {
         string result = await _util.HashDirectory(@"c:\cloudflare", true, System.Threading.CancellationToken.None);
