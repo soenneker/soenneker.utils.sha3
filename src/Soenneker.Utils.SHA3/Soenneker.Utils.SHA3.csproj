@@ -45,7 +45,7 @@
 
     <ItemGroup>
         <PackageReference Include="BouncyCastle.NetCore" Version="2.2.1" />
-        <PackageReference Include="Soenneker.Extensions.Arrays.Bytes" Version="11.0.86" />
+        <PackageReference Include="Soenneker.Extensions.Arrays.Bytes" Version="11.0.87" />
         <PackageReference Include="Soenneker.Utils.Directory" Version="11.0.1023" />
     </ItemGroup>
     <ItemGroup>
